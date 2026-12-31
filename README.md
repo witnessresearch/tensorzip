@@ -35,4 +35,4 @@ g++ -O3 -std=c++20 -Wall -Wextra -Werror tz_cli.cpp -o tz_cli
 ```
 
 ---
-**Witness Research** · https://witnessresearch.vercel.app · Founded by Aarav Shah
+**Qedent Research** · https://witnessresearch.vercel.app · Founded by Aarav Shah
