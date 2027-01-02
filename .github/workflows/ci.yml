@@ -5,8 +5,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and run 23/23 torture suite (Release + ASan/UBSan)
+      - name: Compile and run 25/25 C++20 torture suite (Release + ASan/UBSan)
         run: |
           g++ -O3 -std=c++20 -Wall -Wextra -Werror test_torture.cpp -o test_torture && ./test_torture
           g++ -O2 -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined test_torture.cpp -o test_torture_san && ./test_torture_san
           g++ -O3 -std=c++20 -Wall -Wextra -Werror tz_cli.cpp -o tz_cli
+      - name: Verify pip-installable Python package and FP8/BF16/FP16 unit tests
+        run: |
+          python3 -m pip install --no-build-isolation --no-deps -e .
+          python3 -m unittest discover -s tests -v

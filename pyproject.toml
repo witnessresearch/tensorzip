@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tensorzip"
+version = "3.0.0"
+description = "Zero-loss BF16/FP16/FP8 LLM checkpoint compression engine (AVX-512/AVX2/NEON/CUDA warp-rANS) with drop-in PyTorch, safetensors, and vLLM support."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [
+    {name = "Aarav Shah", email = "71241229+aarav-shah2010@users.noreply.github.com"}
+]
+keywords = ["llm", "compression", "safetensors", "pytorch", "vllm", "bfloat16", "fp8", "rans", "avx512", "cuda"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/qedentresearch/tensorzip"
+Repository = "https://github.com/qedentresearch/tensorzip"
+
+[project.scripts]
+tensorzip = "tensorzip.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tensorzip*"]

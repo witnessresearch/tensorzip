@@ -1,5 +1,5 @@
 // ============================================================================
-// TensorZip v2.0 — Standalone CLI & C ABI Shared Library (for Python ctypes)
+// TensorZip v3.0 — Standalone CLI & C ABI Shared Library (for Python / PyTorch)
 // ============================================================================
 #include "tensorzip.hpp"
 
@@ -16,6 +16,10 @@
 }
 
 extern "C" {
+
+const char* tz_version() {
+    return "3.0.0";
+}
 
 const char* tz_simd_name() {
     return TENSORZIP_SIMD_NAME;

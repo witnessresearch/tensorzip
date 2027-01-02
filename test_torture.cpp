@@ -110,7 +110,27 @@ int main() {
         ok &= run_case("1-elem + odd safetensors", v);
     }
 
+    // v3.0 FP8 E4M3 / E5M2 & odd-tail BYTE_RANS torture cases
+    {
+        static const uint8_t fp8_e4m3_vals[20] = {
+            0x20, 0x21, 0x22, 0x23, 0x28, 0x29, 0x2A, 0x2B, 0x30, 0x31,
+            0xA0, 0xA1, 0xA2, 0xA3, 0xA8, 0xA9, 0xAA, 0xAB, 0x00, 0x80
+        };
+        std::vector<uint8_t> v(524288); // 512 KB (2 full blocks)
+        for (size_t i = 0; i < v.size(); ++i) v[i] = fp8_e4m3_vals[(i * 37 + (i >> 4)) % 20];
+        ok &= run_case("FP8 E4M3 weights (512 KB, BYTE_RANS)", v);
+    }
+    {
+        static const uint8_t fp8_e5m2_vals[16] = {
+            0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B,
+            0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0x00, 0x80
+        };
+        std::vector<uint8_t> v(262144 + 19); // odd non-32-aligned tail
+        for (size_t i = 0; i < v.size(); ++i) v[i] = fp8_e5m2_vals[(i * 53 + (i >> 3)) % 16];
+        ok &= run_case("FP8 E5M2 odd-tail (256 KB + 19 B)", v);
+    }
+
     if (!ok) return 1;
-    std::printf("ALL 23 TORTURE TESTS PASSED 100%% [%s]!\n", TENSORZIP_SIMD_NAME);
+    std::printf("ALL 25 TORTURE TESTS PASSED 100%% [%s]!\n", TENSORZIP_SIMD_NAME);
     return 0;
 }

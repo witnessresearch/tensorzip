@@ -1,5 +1,5 @@
 // ============================================================================
-// TensorZip v2.0 — Zero-Dependency C++20 Lossless BF16/FP16 Checkpoint Codec
+// TensorZip v3.0 — Zero-Dependency C++20 Lossless BF16/FP16/FP8 Checkpoint Codec
 // ============================================================================
 #pragma once
 
@@ -55,6 +55,7 @@ enum BlockMode : uint8_t {
     MODE_ZERO           = 1,
     MODE_ROL1_HI_RANS   = 2,
     MODE_ROL1_DUAL_RANS = 3,
+    MODE_BYTE_RANS      = 4, // 8-bit 32-way rANS (optimal for FP8 E4M3/E5M2 & INT8 tensors)
 };
 
 struct CompressOptions {
@@ -298,11 +299,12 @@ struct EncodeScratch {
     std::vector<uint16_t> rev_buf;
     std::vector<uint8_t>  hi_rans;
     std::vector<uint8_t>  lo_rans;
+    std::vector<uint8_t>  byte_rans;
 
     void ensure(size_t max_elems) {
         if (hi_buf.size() < max_elems)  hi_buf.resize(max_elems);
         if (lo_buf.size() < max_elems)  lo_buf.resize(max_elems);
-        if (rev_buf.size() < max_elems + 64) rev_buf.resize(max_elems + 64);
+        if (rev_buf.size() < max_elems * 2 + 64) rev_buf.resize(max_elems * 2 + 64);
     }
 };
 
@@ -740,53 +742,95 @@ inline void compress_block(const uint8_t* src, uint32_t orig_size,
             hi_ent -= p * std::log2(p);
         }
     }
-    if (hi_ent > 7.75) {
-        out_mode = MODE_RAW;
-        out.assign(src, src + orig_size);
-        return;
-    }
 
-    uint16_t hi_norm[256], hi_cum[256];
-    normalize_freqs(hi_hist, n_elems, hi_norm, hi_cum);
-    rans32_encode(hi_buf, n_elems, hi_norm, hi_cum, rev_end, scratch.hi_rans);
+    // Track best encoded mode across 16-bit ROL1 (BF16/FP16) and 8-bit Byte rANS (FP8/INT8)
+    uint8_t best_mode = MODE_RAW;
+    size_t  best_sz   = orig_size;
 
-    bool try_dual = false;
-    if (enable_dual_ans && n_elems >= 2048) {
-        uint32_t s_hist[256] = {};
-        for (size_t k = 0; k < 2048; ++k) s_hist[lo_buf[k]]++;
-        double s_ent = 0.0;
-        for (int s = 0; s < 256; ++s) {
-            if (s_hist[s] > 0) {
-                double p = static_cast<double>(s_hist[s]) / 2048.0;
-                s_ent -= p * std::log2(p);
+    if (hi_ent <= 7.75) {
+        uint16_t hi_norm[256], hi_cum[256];
+        normalize_freqs(hi_hist, n_elems, hi_norm, hi_cum);
+        rans32_encode(hi_buf, n_elems, hi_norm, hi_cum, rev_end, scratch.hi_rans);
+
+        size_t hi_only_sz = 4 + scratch.hi_rans.size() + n_elems + tail_bytes;
+        if (hi_only_sz < best_sz) {
+            best_sz = hi_only_sz;
+            best_mode = MODE_ROL1_HI_RANS;
+        }
+
+        bool try_dual = false;
+        if (enable_dual_ans && n_elems >= 2048) {
+            uint32_t s_hist[256] = {};
+            for (size_t k = 0; k < 2048; ++k) s_hist[lo_buf[k]]++;
+            double s_ent = 0.0;
+            for (int s = 0; s < 256; ++s) {
+                if (s_hist[s] > 0) {
+                    double p = static_cast<double>(s_hist[s]) / 2048.0;
+                    s_ent -= p * std::log2(p);
+                }
+            }
+            if (s_ent < 7.40) try_dual = true;
+        }
+
+        if (try_dual) {
+            uint32_t lo_hist[256];
+            histogram_u8_fast(lo_buf, n_elems, lo_hist);
+            uint16_t lo_norm[256], lo_cum[256];
+            normalize_freqs(lo_hist, n_elems, lo_norm, lo_cum);
+            rans32_encode(lo_buf, n_elems, lo_norm, lo_cum, rev_end, scratch.lo_rans);
+            size_t dual_sz = 8 + scratch.hi_rans.size() + scratch.lo_rans.size() + tail_bytes;
+            if (dual_sz + 64 < best_sz) {
+                best_sz = dual_sz;
+                best_mode = MODE_ROL1_DUAL_RANS;
             }
         }
-        if (s_ent < 7.40) try_dual = true;
     }
 
-    size_t hi_only_sz = 4 + scratch.hi_rans.size() + n_elems + tail_bytes;
-    bool use_dual = false;
-    if (try_dual) {
-        uint32_t lo_hist[256];
-        histogram_u8_fast(lo_buf, n_elems, lo_hist);
-        uint16_t lo_norm[256], lo_cum[256];
-        normalize_freqs(lo_hist, n_elems, lo_norm, lo_cum);
-        rans32_encode(lo_buf, n_elems, lo_norm, lo_cum, rev_end, scratch.lo_rans);
-        size_t dual_sz = 8 + scratch.hi_rans.size() + scratch.lo_rans.size() + tail_bytes;
-        if (dual_sz + 64 < hi_only_sz) use_dual = true;
+    // Automatic 8-bit Byte rANS check (ideal for FP8 E4M3/E5M2 & INT8 weights where 16-bit ROL1 mixes bytes)
+    uint32_t n_b32 = (orig_size / 32u) * 32u;
+    uint32_t b_tail = orig_size - n_b32;
+    if (n_b32 >= 256 && (hi_ent > 6.50 || best_mode == MODE_RAW)) {
+        uint32_t b_sample = std::min<uint32_t>(n_b32, 4096u);
+        uint32_t bs_hist[256] = {};
+        histogram_u8_fast(src, b_sample, bs_hist);
+        double b_ent = 0.0;
+        const double inv_bs = 1.0 / static_cast<double>(b_sample);
+        for (int s = 0; s < 256; ++s) {
+            if (bs_hist[s] > 0) {
+                double p = static_cast<double>(bs_hist[s]) * inv_bs;
+                b_ent -= p * std::log2(p);
+            }
+        }
+        if (b_ent < 7.65) {
+            uint32_t b_hist[256];
+            histogram_u8_fast(src, n_b32, b_hist);
+            uint16_t b_norm[256], b_cum[256];
+            normalize_freqs(b_hist, n_b32, b_norm, b_cum);
+            rans32_encode(src, n_b32, b_norm, b_cum, rev_end, scratch.byte_rans);
+            size_t byte_sz = 4 + scratch.byte_rans.size() + b_tail;
+            if (byte_sz + 32 < best_sz) {
+                best_sz = byte_sz;
+                best_mode = MODE_BYTE_RANS;
+            }
+        }
     }
 
-    size_t best_sz = use_dual
-        ? (8 + scratch.hi_rans.size() + scratch.lo_rans.size() + tail_bytes)
-        : hi_only_sz;
-
-    if (best_sz >= orig_size) {
+    if (best_mode == MODE_RAW || best_sz >= orig_size) {
         out_mode = MODE_RAW;
         out.assign(src, src + orig_size);
         return;
     }
 
-    if (use_dual) {
+    if (best_mode == MODE_BYTE_RANS) {
+        out_mode = MODE_BYTE_RANS;
+        out.resize(best_sz);
+        uint8_t* dst = out.data();
+        store_u32(dst, static_cast<uint32_t>(scratch.byte_rans.size()));
+        size_t off = 4;
+        std::memcpy(dst + off, scratch.byte_rans.data(), scratch.byte_rans.size());
+        off += scratch.byte_rans.size();
+        if (b_tail > 0) std::memcpy(dst + off, src + n_b32, b_tail);
+    } else if (best_mode == MODE_ROL1_DUAL_RANS) {
         out_mode = MODE_ROL1_DUAL_RANS;
         out.resize(best_sz);
         uint8_t* dst = out.data();
@@ -836,6 +880,18 @@ inline bool decompress_block(const uint8_t* src, uint32_t comp_size,
         const uint8_t* lo_raw  = hi_rans + hi_len;
         if (!rans32_decode_fused_rol1(hi_rans, hi_len, lo_raw, dst, n_elems)) return false;
         if (tail_bytes > 0) std::memcpy(dst + n_elems * 2u, lo_raw + n_elems, tail_bytes);
+        return true;
+    }
+
+    if (mode == MODE_BYTE_RANS) {
+        uint32_t n_b32 = (orig_size / 32u) * 32u;
+        uint32_t b_tail = orig_size - n_b32;
+        if (comp_size < 4) return false;
+        uint32_t b_len = load_u32(src);
+        if (4u + b_len + b_tail != comp_size) return false;
+        const uint8_t* b_rans = src + 4;
+        if (!rans32_decode_bytes(b_rans, b_len, dst, n_b32)) return false;
+        if (b_tail > 0) std::memcpy(dst + n_b32, b_rans + b_len, b_tail);
         return true;
     }
 
