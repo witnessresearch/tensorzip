@@ -28,11 +28,13 @@ class TestTensorZipV3(unittest.TestCase):
         self.assertEqual(bytes(dec), raw)
 
     def test_fp8_byte_rans_mode(self):
-        # Realistic FP8 E4M3 distribution: 8-bit values concentrated in ~24 exponent/mantissa bins
+        # Realistic independent FP8 E4M3 weight distribution (concentrated in ~22 exponent/mantissa bins)
+        import random
+        rng = random.Random(42)
         rng_vals = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
                     0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
                     0x28, 0x29, 0xA8, 0xA9, 0x00, 0x80]
-        raw = bytes(rng_vals[(i * 37 + (i >> 3)) % len(rng_vals)] for i in range(300_000))
+        raw = bytes(rng.choices(rng_vals, k=300_000))
         with tempfile.TemporaryDirectory() as td:
             p_in = Path(td) / "fp8.bin"
             p_tz = Path(td) / "fp8.bin.tz"

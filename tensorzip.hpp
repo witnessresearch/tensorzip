@@ -786,10 +786,10 @@ inline void compress_block(const uint8_t* src, uint32_t orig_size,
         }
     }
 
-    // Automatic 8-bit Byte rANS check (ideal for FP8 E4M3/E5M2 & INT8 weights where 16-bit ROL1 mixes bytes)
+    // Automatic 8-bit Byte rANS check (ideal for FP8 E4M3/E5M2 & INT8 weights)
     uint32_t n_b32 = (orig_size / 32u) * 32u;
     uint32_t b_tail = orig_size - n_b32;
-    if (n_b32 >= 256 && (hi_ent > 6.50 || best_mode == MODE_RAW)) {
+    if (n_b32 >= 256 && (hi_ent > 6.50 || best_mode == MODE_RAW || best_mode == MODE_ROL1_DUAL_RANS)) {
         uint32_t b_sample = std::min<uint32_t>(n_b32, 4096u);
         uint32_t bs_hist[256] = {};
         histogram_u8_fast(src, b_sample, bs_hist);
@@ -808,7 +808,7 @@ inline void compress_block(const uint8_t* src, uint32_t orig_size,
             normalize_freqs(b_hist, n_b32, b_norm, b_cum);
             rans32_encode(src, n_b32, b_norm, b_cum, rev_end, scratch.byte_rans);
             size_t byte_sz = 4 + scratch.byte_rans.size() + b_tail;
-            if (byte_sz + 32 < best_sz) {
+            if (byte_sz < best_sz || (best_mode == MODE_ROL1_DUAL_RANS && byte_sz <= best_sz + 128)) {
                 best_sz = byte_sz;
                 best_mode = MODE_BYTE_RANS;
             }
